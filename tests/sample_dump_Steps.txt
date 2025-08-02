@@ -1,0 +1,6 @@
+# From a running BGP daemon like Quagga or Bird
+bgpdump -m raw_table.mrt > parsed.txt
+
+wget http://archive.routeviews.org/route-views.linx/bgpdata/2024.05/RIBS/rib.20240515.1200.bz2
+bunzip2 rib.20240515.1200.bz2
+mv rib.20240515.1200 tests/sample_dump.mrt

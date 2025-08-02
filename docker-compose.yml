@@ -1,0 +1,23 @@
+version: '3.8'
+
+services:
+  bgp-visualizer:
+    build: .
+    container_name: bgp_visualizer_app
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./tests:/app/tests
+    restart: unless-stopped
+
+  bgp-tests:
+    build: .
+    container_name: bgp_visualizer_tests
+    command: ["pytest", "tests/"]
+    environment:
+      - PYTHONPATH=/app
+    volumes:
+      - ./tests:/app/tests
+    depends_on:
+      - bgp-visualizer
+    restart: "no"
