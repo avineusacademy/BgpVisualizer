@@ -19,10 +19,13 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# Optionally, if you want only tests folder copied:
+COPY tests /app/tests
+
 # Install runtime dependencies
-RUN apt-get update && apt-get install -y libpcap0.8 && \
+RUN apt-get update && apt-get install -y libpcap0.8 tshark && \
     pip install --no-cache-dir \
-        streamlit uvicorn networkx pyvis pandas scapy matplotlib pytest
+        streamlit uvicorn networkx pyvis pandas scapy matplotlib pytest pyshark
 
 # Copy bgpdump binary from the builder
 COPY --from=bgpdump-builder /install/usr/local/bin/bgpdump /usr/local/bin/

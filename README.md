@@ -7,6 +7,21 @@ This package includes:
 - Route comparison tool
 
 ## Quick Start
+# To get bgpdump
+wsl --install
+sudo apt update
+sudo apt install bgpdump
+
+#To run
+bgpdump -m /mnt/c/path/to/your/sample_mrt.mrt
+
+
+#To check fields in bgp type
+
+tshark -r /app/tests/sample_bgp.pcap -Y bgp -T fields -e bgp.type
+
+To generate bgp pcap
+python3.12.exe .\generate_bgp_pcap.py
 
 ```bash
 docker-compose build

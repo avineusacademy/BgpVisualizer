@@ -1,87 +1,137 @@
-import subprocess
+import os
 import re
-from scapy.all import rdpcap
-from scapy.layers.inet import TCP
-from scapy.contrib.bgp import BGPUpdate
+import tempfile
+import pyshark
+import subprocess
 
 def parse_cli_bgp_output(raw_text):
+    """
+    Parses BGP output from a CLI command (like `show ip bgp`) and returns route entries.
+    Expected columns: Network, Next Hop, Metric, LocPrf, Weight, Path
+    """
     entries = []
-    for line in raw_text.strip().split('\n'):
-        if re.match(r'^\*|^>', line.strip()):
-            parts = re.split(r'\s+', line.strip())
+    lines = raw_text.strip().splitlines()
+
+    for line in lines:
+        line = line.strip()
+        # Skip header or empty lines
+        if not line or line.startswith("Network"):
+            continue
+
+        # Remove leading BGP status indicators such as "*", ">", "i", "s"
+        # This can be multiple chars at start, so remove all at start
+        while line and line[0] in "*>i s":
+            line = line[1:].strip()
+
+        parts = line.split()
+        if len(parts) < 6:
+            # Not enough fields, skip line
+            continue
+
+        try:
+            prefix = parts[0]
+            next_hop = parts[1]
+            metric = int(parts[2])
+            local_pref = int(parts[3])
+            weight = int(parts[4])
+            # The rest is the AS path + possibly a trailing 'i' or 'e'
+            as_path_parts = parts[5:]
+
+            # Remove trailing BGP path attribute like 'i', 'e', 's' if present
+            if as_path_parts and as_path_parts[-1] in ('i', 'e', 's'):
+                as_path_parts = as_path_parts[:-1]
+
+            # Extract only numeric ASNs from AS path parts
+            as_path = [int(asn) for asn in as_path_parts if asn.isdigit()]
+
+            entry = {
+                "prefix": prefix,
+                "next_hop": next_hop,
+                "med": metric,
+                "local_pref": local_pref,
+                "weight": weight,
+                "as_path": as_path
+            }
+            entries.append(entry)
+        except Exception as e:
+            print(f"Failed to parse line: {line}. Error: {e}")
+            continue
+
+    return entries
+
+def parse_bgp_from_pcap(file_input):
+    """
+    Accepts a PCAP file path or file-like object (e.g., Streamlit upload).
+    Parses BGP entries using pyshark.
+    """
+    entries = []
+
+    # Handle both file paths and uploaded files
+    if isinstance(file_input, (str, bytes, os.PathLike)):
+        file_path = file_input
+    else:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pcap") as tmp:
+            tmp.write(file_input.read())
+            tmp.flush()
+            file_path = tmp.name
+
+    try:
+        cap = pyshark.FileCapture(file_path, display_filter="bgp", keep_packets=False)
+        for packet in cap:
             try:
-                prefix = parts[1]
-                next_hop = parts[2]
-                as_path = [int(asn) for asn in parts[5:-4] if asn.isdigit()]
-                local_pref = int(parts[-4])
-                med = int(parts[-3])
-                communities = parts[-1].split(',') if parts[-1] != '-' else []
+                bgp_layer = packet['bgp']
+                prefix = getattr(bgp_layer, 'nlri_prefix', "")
+                next_hop = getattr(bgp_layer, 'next_hop', "")
+                as_path_raw = getattr(bgp_layer, 'as_path', "")
+                as_path = [int(asn) for asn in as_path_raw.split() if asn.isdigit()]
                 entries.append({
-                    'prefix': prefix,
-                    'next_hop': next_hop,
-                    'as_path': as_path,
-                    'local_pref': local_pref,
-                    'med': med,
-                    'communities': communities
+                    "prefix": prefix,
+                    "next_hop": next_hop,
+                    "as_path": as_path,
+                    "local_pref": 100,
+                    "med": 0,
+                    "communities": [],
                 })
-            except Exception:
-                continue
+            except Exception as e:
+                print(f"⚠️ Error parsing BGP packet: {e}")
+        cap.close()
+    finally:
+        if not isinstance(file_input, (str, bytes, os.PathLike)):
+            os.remove(file_path)
+
     return entries
 
-def parse_bgp_from_pcap(file):
-    packets = rdpcap(file)
-    entries = []
-    for pkt in packets:
-        if BGPUpdate in pkt:
-            bgp = pkt[BGPUpdate]
-            for attr in bgp.path_attr:
-                if hasattr(attr, 'prefixes'):
-                    prefix_list = attr.prefixes
-                else:
-                    continue
-                as_path = []
-                next_hop = '0.0.0.0'
-                local_pref = 100
-                med = 0
-                for pa in bgp.path_attr:
-                    if pa.type == 3:  # Next Hop
-                        next_hop = pa.value
-                    elif pa.type == 5:  # AS Path
-                        as_path = [segment.AS for segment in pa.segments[0].segment]
-                    elif pa.type == 4:  # MED
-                        med = pa.value
-                    elif pa.type == 6:  # Local Pref
-                        local_pref = pa.value
-                for p in prefix_list:
-                    entries.append({
-                        'prefix': p,
-                        'next_hop': next_hop,
-                        'as_path': as_path,
-                        'local_pref': local_pref,
-                        'med': med,
-                        'communities': []
-                    })
-    return entries
 
-def parse_mrt_dump(mrt_file_path):
-    out = subprocess.run(['bgpdump', '-m', mrt_file_path],
-                         capture_output=True, text=True)
-    txt = out.stdout
+def parse_mrt_dump(file_path):
+    """
+    Parses an MRT dump file using `bgpdump` tool.
+    You must have bgpdump installed and accessible in PATH.
+    """
     entries = []
-    for line in txt.strip().split('\n'):
-        parts = line.split('|')
-        if len(parts) > 10 and parts[2] == 'B':
+    try:
+        output = subprocess.check_output(["bgpdump", "-m", file_path], text=True)
+    except Exception as e:
+        print(f"Error running bgpdump: {e}")
+        return []
+
+    for line in output.strip().splitlines():
+        if not line.startswith("BGP4MP") or "|A|" not in line:
+            continue
+        parts = line.split("|")
+        try:
             prefix = parts[5]
-            as_path = [int(x) for x in parts[6].split()]
-            local_pref = int(parts[10]) if parts[10].isdigit() else 0
-            med = int(parts[11]) if parts[11].isdigit() else 0
-            communities = parts[12].split() if len(parts) >= 13 else []
+            as_path = [int(asn) for asn in parts[6].split() if asn.isdigit()]
+            next_hop = parts[8] if len(parts) > 8 else ""
             entries.append({
-                'prefix': prefix,
-                'as_path': as_path,
-                'local_pref': local_pref,
-                'med': med,
-                'communities': communities,
-                'next_hop': parts[8]
+                "prefix": prefix,
+                "next_hop": next_hop,
+                "as_path": as_path,
+                "local_pref": 100,
+                "med": 0,
+                "communities": [],
             })
+        except Exception as e:
+            print(f"⚠️ Error parsing MRT line: {e}")
+            continue
+
     return entries
